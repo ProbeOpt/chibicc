@@ -89,6 +89,8 @@ struct Token {
   bool has_space;   // True if this token follows a space character
   Hideset *hideset; // For macro expansion
   Token *origin;    // If this is expanded from a macro, the original token
+
+  bool warn_ok;
 };
 
 noreturn void error(char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -97,6 +99,7 @@ noreturn void error_tok(Token *tok, char *fmt, ...) __attribute__((format(printf
 void warn_tok(Token *tok, char *fmt, ...) __attribute__((format(printf, 2, 3)));
 bool equal(Token *tok, char *op);
 Token *skip(Token *tok, char *op);
+Token *skip_optional(Token *tok, char *op);
 bool consume(Token **rest, Token *tok, char *str);
 void convert_pp_tokens(Token *tok);
 File **get_input_files(void);
@@ -315,6 +318,8 @@ typedef enum {
   TY_VLA, // variable-length array
   TY_STRUCT,
   TY_UNION,
+  TY_AUTO,
+  TY_FN_PROC,
 } TypeKind;
 
 struct Type {
@@ -390,6 +395,8 @@ extern Type *ty_ulong;
 extern Type *ty_float;
 extern Type *ty_double;
 extern Type *ty_ldouble;
+extern Type *ty_auto;
+extern Type *ty_fn_proc;
 
 bool is_integer(Type *ty);
 bool is_flonum(Type *ty);

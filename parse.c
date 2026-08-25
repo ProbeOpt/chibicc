@@ -395,6 +395,8 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
     OTHER    = 1 << 16,
     SIGNED   = 1 << 17,
     UNSIGNED = 1 << 18,
+    // AUTO     = 1 << 19,
+    FN_PROC  = 1 << 20,
   };
 
   Type *ty = ty_int;
@@ -427,11 +429,10 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
       continue;
     }
 
-    // These keywords are recognized but ignored.
     if (consume(&tok, tok, "const") || consume(&tok, tok, "volatile") ||
-        consume(&tok, tok, "auto") || consume(&tok, tok, "register") ||
-        consume(&tok, tok, "restrict") || consume(&tok, tok, "__restrict") ||
-        consume(&tok, tok, "__restrict__") || consume(&tok, tok, "_Noreturn"))
+        consume(&tok, tok, "register") || consume(&tok, tok, "restrict") ||
+        consume(&tok, tok, "__restrict") || consume(&tok, tok, "__restrict__") ||
+        consume(&tok, tok, "_Noreturn"))
       continue;
 
     if (equal(tok, "_Atomic")) {
@@ -502,6 +503,8 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
       counter |= SIGNED;
     else if (equal(tok, "unsigned"))
       counter |= UNSIGNED;
+    else if (equal(tok, "fn") || equal(tok, "auto"))
+      counter += FN_PROC;
     else
       unreachable();
 
@@ -563,10 +566,15 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
     case LONG + DOUBLE:
       ty = ty_ldouble;
       break;
+    // case AUTO:
+    //  ty = ty_auto;
+    //  break;
+    case FN_PROC:
+      ty = ty_auto;
+      break;
     default:
-      error_tok(tok, "invalid type");
+      error_tok(tok, "invalid type, expected some basic builtin type.");
     }
-
     tok = tok->next;
   }
 
@@ -680,7 +688,6 @@ static Type *pointers(Token **rest, Token *tok, Type *ty) {
 // declarator = pointers ("(" ident ")" | "(" declarator ")" | ident) type-suffix
 static Type *declarator(Token **rest, Token *tok, Type *ty) {
   ty = pointers(&tok, tok, ty);
-
   if (equal(tok, "(")) {
     Token *start = tok;
     Type dummy = {};
@@ -846,7 +853,11 @@ static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) 
   Node *cur = &head;
   int i = 0;
 
-  while (!equal(tok, ";")) {
+   while (!equal(tok, "\n")) {
+    if (equal(tok, ";")) {
+      break;
+    }
+
     if (i++ > 0)
       tok = skip(tok, ",");
 
@@ -855,6 +866,7 @@ static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) 
       error_tok(tok, "variable declared void");
     if (!ty->name)
       error_tok(ty->name_pos, "variable name omitted");
+
 
     if (attr && attr->is_static) {
       // static local variable
@@ -1248,12 +1260,14 @@ static void initializer2(Token **rest, Token *tok, Initializer *init) {
     }
 
     // A struct can be initialized with another struct. E.g.
-    // `struct T x = y;` where y is a variable of type `struct T`.
+    // `struct<T> x = y;` where y is a variable of type `struct T`.
     // Handle that case first.
     Node *expr = assign(rest, tok);
     add_type(expr);
     if (expr->ty->kind == TY_STRUCT) {
+      // *rest = skip(tok, "<");
       init->expr = expr;
+      // *rest = skip(tok, ">");
       return;
     }
 
@@ -1500,8 +1514,9 @@ static bool is_typename(Token *tok) {
   if (map.capacity == 0) {
     static char *kw[] = {
       "void", "_Bool", "char", "short", "int", "long", "struct", "union",
+      "fn",
       "typedef", "enum", "static", "extern", "_Alignas", "signed", "unsigned",
-      "const", "volatile", "auto", "register", "restrict", "__restrict",
+      "const", "volatile", /*"auto", */ "register", "restrict", "__restrict",
       "__restrict__", "_Noreturn", "float", "double", "typeof", "inline",
       "_Thread_local", "__thread", "_Atomic",
     };
@@ -1512,6 +1527,7 @@ static bool is_typename(Token *tok) {
 
   return hashmap_get2(&map, tok->loc, tok->len) || find_typedef(tok);
 }
+
 
 // asm-stmt = "asm" ("volatile" | "inline")* "(" string-literal ")"
 static Node *asm_stmt(Token **rest, Token *tok) {
@@ -1551,7 +1567,7 @@ static Node *stmt(Token **rest, Token *tok) {
       return node;
 
     Node *exp = expr(&tok, tok->next);
-    *rest = skip(tok, ";");
+    *rest = skip_optional(tok, ";"); // `;` is optoinal after return.
 
     add_type(exp);
     Type *ty = current_fn->ty->return_ty;
@@ -1564,9 +1580,21 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "if")) {
     Node *node = new_node(ND_IF, tok);
-    tok = skip(tok->next, "(");
+    tok = tok->next;
+
+    bool has_paren = equal(tok, "(");
+    if (has_paren)
+      tok = tok->next;
+
     node->cond = expr(&tok, tok);
-    tok = skip(tok, ")");
+
+    if (has_paren) {
+      tok = skip(tok, ")");
+    } else if (equal(tok, ")")) {
+      // Catch stray closing parenthesis when opening parenthesis was missing
+      error_tok(tok, "stray ')' without matching '('");
+    }
+
     node->then = stmt(&tok, tok);
     if (equal(tok, "else"))
       node->els = stmt(&tok, tok->next);
@@ -1576,9 +1604,23 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "switch")) {
     Node *node = new_node(ND_SWITCH, tok);
-    tok = skip(tok->next, "(");
+    tok = tok->next; // Move past "switch"
+
+    // 1. Check if '(' exists before consuming it
+    bool has_paren = equal(tok, "(");
+    if (has_paren)
+      tok = tok->next; // Move past '('
+
+    // 2. Parse the condition expression
     node->cond = expr(&tok, tok);
-    tok = skip(tok, ")");
+
+    // 3. Enforce rules for closing parenthesis
+    if (has_paren) {
+      tok = skip(tok, ")");
+    } else if (equal(tok, ")")) {
+      // Catch the stray closing parenthesis gracefully
+      error_tok(tok, "stray ')' without matching '('");
+    }
 
     Node *sw = current_switch;
     current_switch = node;
@@ -1634,7 +1676,12 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "for")) {
     Node *node = new_node(ND_FOR, tok);
-    tok = skip(tok->next, "(");
+    tok = tok->next; // Move past "for"
+
+    // 1. Check if '(' exists before consuming it
+    bool has_paren = equal(tok, "(");
+    if (has_paren)
+      tok = tok->next; // Move past '('
 
     enter_scope();
 
@@ -1643,6 +1690,7 @@ static Node *stmt(Token **rest, Token *tok) {
     brk_label = node->brk_label = new_unique_name();
     cont_label = node->cont_label = new_unique_name();
 
+    // 2. Parse initialization clause
     if (is_typename(tok)) {
       Type *basety = declspec(&tok, tok, NULL);
       node->init = declaration(&tok, tok, basety, NULL);
@@ -1650,13 +1698,21 @@ static Node *stmt(Token **rest, Token *tok) {
       node->init = expr_stmt(&tok, tok);
     }
 
+    // 3. Parse condition clause
     if (!equal(tok, ";"))
       node->cond = expr(&tok, tok);
     tok = skip(tok, ";");
 
-    if (!equal(tok, ")"))
+    // 4. Parse increment clause
+    if (!equal(tok, ")") && !equal(tok, "{")) // Check for '{' in case ')' is omitted
       node->inc = expr(&tok, tok);
-    tok = skip(tok, ")");
+
+    // 5. Enforce rules for closing parenthesis
+    if (has_paren) {
+      tok = skip(tok, ")");
+    } else if (equal(tok, ")")) {
+      error_tok(tok, "stray ')' without matching '('");
+    }
 
     node->then = stmt(rest, tok);
 
@@ -1668,9 +1724,22 @@ static Node *stmt(Token **rest, Token *tok) {
 
   if (equal(tok, "while")) {
     Node *node = new_node(ND_FOR, tok);
-    tok = skip(tok->next, "(");
+    tok = tok->next; // Move past "while"
+
+    // 1. Check if '(' exists before consuming it
+    bool has_paren = equal(tok, "(");
+    if (has_paren)
+      tok = tok->next; // Move past '('
+
+    // 2. Parse the condition expression
     node->cond = expr(&tok, tok);
-    tok = skip(tok, ")");
+
+    // 3. Enforce rules for closing parenthesis
+    if (has_paren) {
+      tok = skip(tok, ")");
+    } else if (equal(tok, ")")) {
+      error_tok(tok, "stray ')' without matching '('");
+    }
 
     char *brk = brk_label;
     char *cont = cont_label;
@@ -1683,6 +1752,7 @@ static Node *stmt(Token **rest, Token *tok) {
     cont_label = cont;
     return node;
   }
+
 
   if (equal(tok, "do")) {
     Node *node = new_node(ND_DO, tok);
@@ -1810,7 +1880,7 @@ static Node *expr_stmt(Token **rest, Token *tok) {
 
   Node *node = new_node(ND_EXPR_STMT, tok);
   node->lhs = expr(&tok, tok);
-  *rest = skip(tok, ";");
+  *rest = skip_optional(tok, ";");
   return node;
 }
 
@@ -3079,6 +3149,8 @@ static Node *primary(Token **rest, Token *tok) {
     return node;
   }
 
+
+
   if (tok->kind == TK_IDENT) {
     // Variable or enum constant
     VarScope *sc = find_var(tok);
@@ -3098,10 +3170,12 @@ static Node *primary(Token **rest, Token *tok) {
       if (sc->enum_ty)
         return new_num(sc->enum_val, tok);
     }
-
+    if (!is_typename(tok->next)) {
+      error_tok(tok, "this may not be a type.");
+    }
     if (equal(tok->next, "("))
-      error_tok(tok, "implicit declaration of a function");
-    error_tok(tok, "undefined variable");
+      error_tok(tok, "implicit declaration of a function, please dont try to create closures or anything in this scope.");
+    error_tok(tok, "this thing is unknown, is this supposted to be a datatype? if so, then this is wrong!");
   }
 
   if (tok->kind == TK_STR) {
@@ -3197,68 +3271,88 @@ static void mark_live(Obj *var) {
 }
 
 static Token *function(Token *tok, Type *basety, VarAttr *attr) {
-  Type *ty = declarator(&tok, tok, basety);
-  if (!ty->name)
-    error_tok(ty->name_pos, "function name omitted");
-  char *name_str = get_ident(ty->name);
+    Type *ty = declarator(&tok, tok, basety);
 
-  Obj *fn = find_func(name_str);
-  if (fn) {
-    // Redeclaration
-    if (!fn->is_function)
-      error_tok(tok, "redeclared as a different kind of symbol");
-    if (fn->is_definition && equal(tok, "{"))
-      error_tok(tok, "redefinition of %s", name_str);
-    if (!fn->is_static && attr->is_static)
-      error_tok(tok, "static declaration follows a non-static declaration");
-    fn->is_definition = fn->is_definition || equal(tok, "{");
-  } else {
-    fn = new_gvar(name_str, ty);
-    fn->is_function = true;
-    fn->is_definition = equal(tok, "{");
-    fn->is_static = attr->is_static || (attr->is_inline && !attr->is_extern);
-    fn->is_inline = attr->is_inline;
-  }
+    if (equal(tok, "->")) {
+        if (basety->kind != TY_AUTO && basety->kind != TY_FN_PROC) {
+          error_tok(tok, "trailing return type requires 'fn' or 'auto' storage class specifier");
+        }
 
-  fn->is_root = !(fn->is_static && fn->is_inline);
+        tok = tok->next;
 
-  if (consume(&tok, tok, ";"))
+        VarAttr trailing_attr = {};
+        Type *trailing_basety = declspec(&tok, tok, &trailing_attr);
+        Type *actual_return_ty = declarator(&tok, tok, trailing_basety);
+
+        ty->return_ty = actual_return_ty;
+    }
+
+    if (!ty->name)
+        error_tok(ty->name_pos, "function name omitted");
+
+    char *name_str = get_ident(ty->name);
+    Obj *fn = find_func(name_str);
+
+    if (fn) {
+        // Redeclaration
+        if (!fn->is_function)
+            error_tok(tok, "redeclared as a different kind of symbol");
+
+        if (fn->is_definition && equal(tok, "{"))
+            error_tok(tok, "redefinition of %s", name_str);
+
+        if (!fn->is_static && attr->is_static)
+            error_tok(tok, "static declaration follows a non-static declaration");
+
+        fn->is_definition = fn->is_definition || equal(tok, "{");
+    } else {
+        fn = new_gvar(name_str, ty);
+        fn->is_function = true;
+        fn->is_definition = equal(tok, "{");
+        fn->is_static = attr->is_static || (attr->is_inline && !attr->is_extern);
+        fn->is_inline = attr->is_inline;
+    }
+
+    fn->is_root = !(fn->is_static && fn->is_inline);
+
+    if (consume(&tok, tok, ";"))
+        return tok;
+
+    current_fn = fn;
+    locals = NULL;
+    enter_scope();
+    create_param_lvars(ty->params);
+
+    // A buffer for a struct/union return value is passed
+    // as the hidden first parameter.
+    Type *rty = ty->return_ty;
+    if ((rty->kind == TY_STRUCT || rty->kind == TY_UNION) && rty->size > 16)
+        new_lvar("", pointer_to(rty));
+
+    fn->params = locals;
+
+    if (ty->is_variadic)
+        fn->va_area = new_lvar("__va_area__", array_of(ty_char, 136));
+
+    fn->alloca_bottom = new_lvar("__alloca_size__", pointer_to(ty_char));
+
+    tok = skip(tok, "{");
+
+    // [https://www.sigbus.info/n1570#6.4.2.2p1] "__func__" is
+    // automatically defined as a local variable containing the
+    // current function name.
+    push_scope("__func__")->var =
+        new_string_literal(fn->name, array_of(ty_char, strlen(fn->name) + 1));
+
+    // [GNU] __FUNCTION__ is yet another name of __func__.
+    push_scope("__FUNCTION__")->var =
+        new_string_literal(fn->name, array_of(ty_char, strlen(fn->name) + 1));
+
+    fn->body = compound_stmt(&tok, tok);
+    fn->locals = locals;
+    leave_scope();
+    resolve_goto_labels();
     return tok;
-
-  current_fn = fn;
-  locals = NULL;
-  enter_scope();
-  create_param_lvars(ty->params);
-
-  // A buffer for a struct/union return value is passed
-  // as the hidden first parameter.
-  Type *rty = ty->return_ty;
-  if ((rty->kind == TY_STRUCT || rty->kind == TY_UNION) && rty->size > 16)
-    new_lvar("", pointer_to(rty));
-
-  fn->params = locals;
-
-  if (ty->is_variadic)
-    fn->va_area = new_lvar("__va_area__", array_of(ty_char, 136));
-  fn->alloca_bottom = new_lvar("__alloca_size__", pointer_to(ty_char));
-
-  tok = skip(tok, "{");
-
-  // [https://www.sigbus.info/n1570#6.4.2.2p1] "__func__" is
-  // automatically defined as a local variable containing the
-  // current function name.
-  push_scope("__func__")->var =
-    new_string_literal(fn->name, array_of(ty_char, strlen(fn->name) + 1));
-
-  // [GNU] __FUNCTION__ is yet another name of __func__.
-  push_scope("__FUNCTION__")->var =
-    new_string_literal(fn->name, array_of(ty_char, strlen(fn->name) + 1));
-
-  fn->body = compound_stmt(&tok, tok);
-  fn->locals = locals;
-  leave_scope();
-  resolve_goto_labels();
-  return tok;
 }
 
 static Token *global_variable(Token *tok, Type *basety, VarAttr *attr) {
@@ -3270,8 +3364,10 @@ static Token *global_variable(Token *tok, Type *basety, VarAttr *attr) {
     first = false;
 
     Type *ty = declarator(&tok, tok, basety);
-    if (!ty->name)
-      error_tok(ty->name_pos, "variable name omitted");
+    if (!ty->base) {
+      error_tok(ty->name_pos, "this is not a base type, please check this out");
+    } else if (!ty->name)
+      error_tok(ty->name_pos, "global variable name omitted");
 
     Obj *var = new_gvar(get_ident(ty->name), ty);
     var->is_definition = !attr->is_extern;

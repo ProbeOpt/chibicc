@@ -21,32 +21,68 @@ void error(char *fmt, ...) {
   exit(1);
 }
 
-// Reports an error message in the following format.
+// Pretty errors.
 //
-// foo.c:10: x = y + 1;
-//               ^ <error message here>
+// /.../test/test_remove_semi.c:5:
+//    5 |   return 0
+//      |   ^ expected ';'
+//
+// -- now it shwos currect line no.
 static void verror_at(char *filename, char *input, int line_no,
-                      char *loc, char *fmt, va_list ap) {
+                      char *loc, char *fmt, va_list ap, char* from) {
   // Find a line containing `loc`.
-  char *line = loc;
-  while (input < line && line[-1] != '\n')
-    line--;
+  {
+    char *line = loc;
+    while (input < line && line[-1] != '\n')
+      line--;
 
-  char *end = loc;
-  while (*end && *end != '\n')
-    end++;
+    char *end = loc;
+    while (*end && *end != '\n')
+      end++;
 
-  // Print out the line.
-  int indent = fprintf(stderr, "%s:%d: ", filename, line_no);
-  fprintf(stderr, "%.*s\n", (int)(end - line), line);
+    // Print out the line.
+    fprintf(stderr, "%s:%d: %s\n", filename, line_no, from);
+    fprintf(stderr, "%4d | %.*s\n", line_no, (int)(end - line), line);
 
-  // Show the error message.
-  int pos = display_width(line, loc - line) + indent;
+    // Show the error message.
+    int pos = display_width(line, loc - line); // + indent;
+    {
+      fprintf(stderr, "     | %*s", pos, ""); // print pos spaces.
+      fprintf(stderr, "^ here");
+      // vfprintf(stderr, fmt, ap);
+    }
+    {
+      fprintf(stderr, "\n     = ");
+      vfprintf(stderr, fmt, ap);
+    }
+    fprintf(stderr, "\n");
+  }
 
-  fprintf(stderr, "%*s", pos, ""); // print pos spaces.
-  fprintf(stderr, "^ ");
-  vfprintf(stderr, fmt, ap);
-  fprintf(stderr, "\n");
+  // ---
+  /*
+    {
+    char *line = loc-1;
+    while (input < line && line[-1] != '\n')
+      line--;
+
+    char *end = loc-1;
+    while (*end && *end != '\n')
+      end++;
+
+    // Print out the line.
+    fprintf(stderr, "%s:%d: %s\n", filename, line_no-1, from);
+    fprintf(stderr, "%4d | %.*s\n", line_no-1, (int)(end - line), line);
+
+    // Show the error message.
+    // int pos = display_width(line, loc - line) + indent;
+
+    fprintf(stderr, "     | %*s", 0, ""); // print pos spaces.
+    fprintf(stderr, "^ ");
+    vfprintf(stderr, "might have triggered here.", ap);
+
+    fprintf(stderr, "\n");
+  }
+  */
 }
 
 void error_at(char *loc, char *fmt, ...) {
@@ -57,22 +93,24 @@ void error_at(char *loc, char *fmt, ...) {
 
   va_list ap;
   va_start(ap, fmt);
-  verror_at(current_file->name, current_file->contents, line_no, loc, fmt, ap);
+  verror_at(current_file->name, current_file->contents, line_no, loc, fmt, ap, "err-at");
   exit(1);
 }
 
 void error_tok(Token *tok, char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
+  verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap, "Error!");
   exit(1);
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
-  va_end(ap);
+  if (tok->warn_ok) {
+    va_list ap;
+    va_start(ap, fmt);
+    verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap, "Warning!");
+    va_end(ap);
+  } // it is False by defualt.
 }
 
 // Consumes the current token if it matches `op`.
@@ -85,6 +123,16 @@ Token *skip(Token *tok, char *op) {
   if (!equal(tok, op))
     error_tok(tok, "expected '%s'", op);
   return tok->next;
+  // return skip_optional(tok, op);
+}
+
+Token *skip_optional(Token *tok, char *op) {
+    if (equal(tok, op))
+        return tok->next;
+
+    // otherwise
+    warn_tok(tok, "originally expected '%s' but who cares? (this is not an error, you can just skip it!)", op);
+    return tok;
 }
 
 bool consume(Token **rest, Token *tok, char *str) {

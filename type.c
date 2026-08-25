@@ -16,6 +16,8 @@ Type *ty_ulong = &(Type){TY_LONG, 8, 8, true};
 Type *ty_float = &(Type){TY_FLOAT, 4, 4};
 Type *ty_double = &(Type){TY_DOUBLE, 8, 8};
 Type *ty_ldouble = &(Type){TY_LDOUBLE, 16, 16};
+Type *ty_auto    = &(Type){TY_AUTO, 0, 0};
+Type *ty_fn_proc = &(Type){TY_FN_PROC, 0, 0};
 
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = calloc(1, sizeof(Type));
